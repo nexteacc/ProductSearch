@@ -50,6 +50,7 @@ const paths = await packager({
   platform: "darwin",
   arch: architecture,
   electronVersion: metadata.devDependencies.electron,
+  electronZipDir: process.env.PRODUCT_RESEARCH_ELECTRON_ZIP_DIR,
   out: resolve("release"),
   overwrite: true,
   asar: true,

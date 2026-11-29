@@ -19,9 +19,9 @@ import { issueFor } from "./issues";
 import { filterFacts, validateFilters } from "./research-query";
 import { UsageGuard, safetyPolicy } from "./safety";
 export interface Secrets {
-  available(): Promise<boolean>;
-  get(): Promise<string>;
-  set(key: string): Promise<void>;
+  available(engine?: string): Promise<boolean>;
+  get(engine?: string): Promise<string>;
+  set(key: string, engine?: string): Promise<void>;
 }
 export interface Settings {
   egoPath?: string;
@@ -85,7 +85,7 @@ export class Service extends EventEmitter {
       egoReady,
       dataReady,
       egoMessage,
-      keyAvailable: await this.secrets.available(),
+      keyAvailable: await this.secrets.available(this.settings.judgmentEngine),
       judgmentEnabled: this.settings.judgmentEnabled !== false,
       region: "US",
       scheduling: false,
@@ -123,10 +123,10 @@ export class Service extends EventEmitter {
       }
       if (
         config.judgment.enabled &&
-        engine?.requiresKey &&
-        !(await this.secrets.available())
+        engine &&
+        !(await this.secrets.available(engine.id))
       )
-        throw new Error("请先在设置中保存 TypeSafe API Key。");
+        throw new Error(`请先在设置中保存 ${engine.keyName}。`);
       const run: Run = {
         id: randomUUID(),
         config,
@@ -224,20 +224,23 @@ export class Service extends EventEmitter {
         run.config.judgment?.engine ?? "jev",
       );
       if (enabled && !engine) throw new Error("判断引擎尚未支持。");
-      const key =
-        enabled && engine!.requiresKey ? await this.secrets.get() : "";
+      const key = enabled ? await this.secrets.get(engine!.id) : "";
       const cli = run.sourceRunId ? "" : await this.adapters.preflight();
       controller.signal.throwIfAborted();
       await atomicJson(join(this.store.dir(id), "rule.json"), {
         enabled,
         engine: enabled ? engine!.id : null,
-        version: run.config.judgmentRule
-          ? "custom-candidate-noul-v2"
-          : "theme-candidate-noul-v1",
-        model: enabled ? "jev-latest" : null,
-        question: enabled
-          ? questionFor(run.config.theme, 0, run.config.judgmentRule)
-          : null,
+        version:
+          engine?.id === "openai-decisions"
+            ? "image-candidate-v1"
+            : run.config.judgmentRule
+              ? "custom-candidate-noul-v2"
+              : "theme-candidate-noul-v1",
+        model: enabled ? engine!.model : null,
+        question:
+          enabled && engine?.id === "jev"
+            ? questionFor(run.config.theme, 0, run.config.judgmentRule)
+            : null,
         config: run.config,
       });
       await this.transition(run, "collecting");
@@ -297,16 +300,21 @@ export class Service extends EventEmitter {
             batch: Math.floor(offset / 10) + 1,
             count: batch.length,
           });
-          await this.usage.reserve("model", batch.length);
           const result = await engine!.judge(
             batch,
             run.config,
             key,
             controller.signal,
+            (records) => this.usage.reserve("model", records),
           );
           decisions.push(...result.decisions);
           await this.store.saveDecisions(id, decisions);
           run.judged = decisions.length;
+          if (result.imageReviews)
+            run.imageReviewPending =
+              (run.imageReviewPending ?? 0) +
+              result.imageReviews.filter((review) => review.status !== "url")
+                .length;
           run.recommended = decisions.filter(
             (d) => d.recommendationScore >= 0.8,
           ).length;
@@ -318,6 +326,12 @@ export class Service extends EventEmitter {
             count: batch.length,
             durationMs: result.durationMs,
             decisions: result.decisions,
+            ...(result.imageReviews
+              ? {
+                  imageReviews: result.imageReviews,
+                  inputTokens: result.inputTokens,
+                }
+              : {}),
           });
         }
       } else {
@@ -328,6 +342,7 @@ export class Service extends EventEmitter {
       }
       const incomplete =
         captureFailed ||
+        Boolean(run.imageReviewPending) ||
         run.platformResults.some(
           (p) => p.status !== "completed" || p.count < p.target,
         );
@@ -337,7 +352,7 @@ export class Service extends EventEmitter {
         run,
         incomplete ? "partial" : "completed",
         incomplete
-          ? "已展示成功部分；部分平台未达到目标，请查看执行记录。"
+          ? "已保留完成的采集与判断，未完成部分请查看执行记录。"
           : undefined,
       );
     } catch (error) {

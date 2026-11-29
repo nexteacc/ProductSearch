@@ -204,30 +204,37 @@ const ensureRegion = async (platform, searchUrl, result) => {
         ? `设置美国配送邮编 ${config.amazonPostalCode ?? "11201"}`
         : "设置 Etsy United States／English (US)／USD",
   });
+  let stage = "open_location";
   try {
     if (platform === "amazon") {
       await page.click("#nav-global-location-popover-link");
+      stage = "find_postal_code";
       await page.waitForSelector("#GLUXZipUpdateInput", { timeout: 10000 });
       await inspect(platform);
       await check();
-      await page.fill(
-        "#GLUXZipUpdateInput",
-        config.amazonPostalCode ?? "11201",
-      );
+      stage = "submit_postal_code";
+      const postalCode = config.amazonPostalCode ?? "11201";
+      await page.fill("#GLUXZipUpdateInput", postalCode);
       await page.click("#GLUXZipUpdate");
+      stage = "confirm_postal_code";
       await page.waitForFunction(
-        () =>
-          !document.querySelector("#GLUXZipUpdateInput")?.getClientRects()
-            .length,
-        undefined,
+        (zip) => {
+          const done = document.querySelector('button[name="glowDoneButton"]');
+          const current =
+            document.querySelector("#glow-ingress-line2")?.textContent ?? "";
+          return (
+            Boolean(done?.getClientRects().length && !done.disabled) ||
+            new RegExp(`\\b${zip}\\b`).test(current)
+          );
+        },
+        postalCode,
         { timeout: 10000 },
       );
-      await page.waitForSelector('button[name="glowDoneButton"]', {
-        timeout: 10000,
-      });
       await inspect(platform);
       await check();
-      await page.click('button[name="glowDoneButton"]');
+      if (!matchesRegion(platform, await readRegion(platform))) {
+        await page.click('button[name="glowDoneButton"]');
+      }
     } else {
       await page.click('a[aria-label^="Update your settings"]');
       await page.waitForSelector("#locale-overlay-select-region_code", {
@@ -251,7 +258,9 @@ const ensureRegion = async (platform, searchUrl, result) => {
       );
     }
     await check();
-    await page.waitForLoadState("load", { timeout: 10000 });
+    stage = "verify_search_region";
+    if (platform !== "amazon")
+      await page.waitForLoadState("load", { timeout: 10000 });
     await navigate(
       searchUrl,
       platform,
@@ -274,9 +283,14 @@ const ensureRegion = async (platform, searchUrl, result) => {
       /ownership|control|inactive|unassigned/i.test(error.message)
     )
       throw error;
+    if (platform === "amazon")
+      result.observedRegion = await readRegion(platform).catch(
+        () => result.observedRegion,
+      );
     emit({
       type: "region_adjustment_failed",
       platform,
+      stage,
       observedRegion: result.observedRegion,
       message: `无法确认美国地区设置（${result.observedRegion ?? "未读取"}）；本平台停止，继续其他平台。`,
     });

@@ -2,6 +2,10 @@ import { collectionPolicy } from "./collection-policy";
 import type { Issue } from "./issues";
 export const platforms = ["amazon", "etsy", "pinterest"] as const;
 export type Platform = (typeof platforms)[number];
+export const judgmentEngineIds = ["jev", "openai-decisions"] as const;
+export function isJudgmentEngine(value: unknown) {
+  return judgmentEngineIds.some((id) => id === value);
+}
 export type Status =
   | "queued"
   | "checking"
@@ -51,6 +55,11 @@ export interface Decision {
   ruleVersion: string;
   judgedAt: string;
 }
+export interface ImageReview {
+  id: string;
+  platform: Platform;
+  status: "url" | "missing" | "unreadable" | "refused" | "unavailable";
+}
 export interface PlatformResult {
   platform: Platform;
   status: "pending" | "completed" | "partial" | "blocked" | "failed";
@@ -70,6 +79,7 @@ export interface Run {
   finishedAt?: string;
   collected: number;
   judged: number;
+  imageReviewPending?: number;
   recommended: number;
   totalMs: number;
   collectMs: number;
@@ -106,7 +116,7 @@ export function validateConfig(input: unknown): Config {
       !j ||
       typeof j !== "object" ||
       typeof j.enabled !== "boolean" ||
-      j.engine !== "jev"
+      !isJudgmentEngine(j.engine)
     )
       throw new Error("判断配置无效或引擎尚未支持。");
   }

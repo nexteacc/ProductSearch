@@ -25,7 +25,7 @@ export const tools = [
           type: "object",
           properties: {
             enabled: { type: "boolean" },
-            engine: { type: "string", enum: ["jev"] },
+            engine: { type: "string", enum: ["jev", "openai-decisions"] },
           },
           required: ["enabled", "engine"],
           additionalProperties: false,
@@ -34,7 +34,7 @@ export const tools = [
           type: "string",
           minLength: 1,
           maxLength: 2000,
-          description: "Jev 判断条件；省略则使用默认候选名单规则",
+          description: "判断条件；省略则使用默认候选名单规则",
         },
         platforms: { type: "array", items: platformSchema, minItems: 1 },
         targets: {

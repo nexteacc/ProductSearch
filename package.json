@@ -1,7 +1,7 @@
 {
   "name": "product-research-local",
   "productName": "Product Search",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "main": "dist/main.cjs",

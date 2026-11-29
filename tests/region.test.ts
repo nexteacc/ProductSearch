@@ -42,6 +42,7 @@ async function fixture(
     already?: boolean;
     cancelled?: boolean;
     blocked?: boolean;
+    directUpdate?: boolean;
   } = {},
 ) {
   let value = options.already ? "Brooklyn 11201" : "China";
@@ -52,6 +53,8 @@ async function fixture(
     click: async (selector: string) => {
       calls.push(selector);
       if (options.failed) throw Error("selector missing");
+      if (options.directUpdate && selector === "#GLUXZipUpdate")
+        value = "Brooklyn 11201";
       if (selector === 'button[name="glowDoneButton"]')
         value = "Brooklyn 11201";
       if (selector === 'button[name="save"]')
@@ -100,6 +103,13 @@ test("matching Amazon ZIP skips changes; generic US-like text is not proof", asy
   assert.equal(f.matchesRegion("amazon", "Update location"), false);
   assert.equal(f.matchesRegion("amazon", "Brooklyn 11201"), true);
 });
+test("Amazon can verify the ZIP when Apply updates the header without Done", async () => {
+  const f = await fixture({ directUpdate: true });
+  const result: { observedRegion?: string } = {};
+  await f.ensureRegion("amazon", "https://www.amazon.com/s", result);
+  assert.equal(result.observedRegion, "Brooklyn 11201");
+  assert.ok(!f.calls.includes('button[name="glowDoneButton"]'));
+});
 for (const platform of ["amazon", "etsy"])
   test(`${platform} changes settings once then verifies`, async () => {
     const f = await fixture();
@@ -123,7 +133,12 @@ test("failed adjustment reports a specific reason without retry", async () => {
     /region_adjustment_failed/,
   );
   assert.equal(f.calls.length, 1);
-  assert(f.events.some((e) => e.type === "region_adjustment_failed"));
+  assert(
+    f.events.some(
+      (e) =>
+        e.type === "region_adjustment_failed" && e.stage === "open_location",
+    ),
+  );
 });
 for (const reason of ["cancelled", "blocked"])
   test(`${reason} is preserved, not treated as a regional failure`, async () => {

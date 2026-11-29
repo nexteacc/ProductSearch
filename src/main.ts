@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url";
 import { Service, type Secrets, type Settings } from "./service";
 import { atomicJson, readJson } from "./store";
 import { startBridge } from "./bridge";
-import { activeStatuses } from "./domain";
+import { activeStatuses, isJudgmentEngine, judgmentEngineIds } from "./domain";
 import { collectionPolicy } from "./collection-policy";
 import { seedDesktopFixture } from "./desktop-fixture";
 import { issueFor, safeMessage } from "./issues";
@@ -42,30 +42,36 @@ let service: Service;
 let bridge: Awaited<ReturnType<typeof startBridge>>;
 let quitting = false;
 const secrets: Secrets = {
-  async available() {
+  async available(engine) {
     try {
-      await access(join(root, "typesafe.enc"));
-      if (!safeStorage.isEncryptionAvailable()) return false;
-      return (
-        safeStorage.decryptString(await readFile(join(root, "typesafe.enc")))
-          .length >= 16
+      const file = join(
+        root,
+        engine === "openai-decisions" ? "openai.enc" : "typesafe.enc",
       );
+      await access(file);
+      if (!safeStorage.isEncryptionAvailable()) return false;
+      return safeStorage.decryptString(await readFile(file)).length >= 16;
     } catch {
       return false;
     }
   },
-  async get() {
+  async get(engine) {
     if (!safeStorage.isEncryptionAvailable())
       throw new Error("系统安全存储不可用。");
     try {
       return safeStorage.decryptString(
-        await readFile(join(root, "typesafe.enc")),
+        await readFile(
+          join(
+            root,
+            engine === "openai-decisions" ? "openai.enc" : "typesafe.enc",
+          ),
+        ),
       );
     } catch {
       throw new Error("无法读取 API Key，请在设置中重新保存。");
     }
   },
-  async set(key) {
+  async set(key, engine) {
     if (
       typeof key !== "string" ||
       key.trim().length < 16 ||
@@ -75,12 +81,16 @@ const secrets: Secrets = {
       throw new Error("API Key 格式无效。");
     if (!safeStorage.isEncryptionAvailable())
       throw new Error("系统安全存储不可用，未保存密钥。");
-    const temp = join(root, "typesafe.enc.tmp");
+    const file = join(
+      root,
+      engine === "openai-decisions" ? "openai.enc" : "typesafe.enc",
+    );
+    const temp = `${file}.tmp`;
     await writeFile(temp, safeStorage.encryptString(key.trim()), {
       mode: 0o600,
     });
     const { rename } = await import("node:fs/promises");
-    await rename(temp, join(root, "typesafe.enc"));
+    await rename(temp, file);
   },
 };
 function appearance() {
@@ -178,7 +188,15 @@ async function dispatch(method: string, args: unknown[]) {
   if (method === "settings")
     return {
       ...service.settings,
-      keyAvailable: await secrets.available(),
+      keyAvailable: await secrets.available(service.settings.judgmentEngine),
+      keyAvailability: Object.fromEntries(
+        await Promise.all(
+          judgmentEngineIds.map(async (engine) => [
+            engine,
+            await secrets.available(engine),
+          ]),
+        ),
+      ),
       mcp: mcpConfig(),
     };
   if (method === "saveSettings") {
@@ -194,13 +212,17 @@ async function dispatch(method: string, args: unknown[]) {
       typeof values.judgmentEnabled !== "boolean"
     )
       throw new Error("判断开关无效。");
-    if (values.judgmentEngine !== undefined && values.judgmentEngine !== "jev")
+    if (
+      values.judgmentEngine !== undefined &&
+      !isJudgmentEngine(values.judgmentEngine)
+    )
       throw new Error("判断引擎尚未支持。");
-    if (values.apiKey) await secrets.set(values.apiKey);
+    const selectedEngine =
+      values.judgmentEngine ?? service.settings.judgmentEngine ?? "jev";
+    if (values.apiKey) await secrets.set(values.apiKey, selectedEngine);
     service.settings.judgmentEnabled =
       values.judgmentEnabled ?? service.settings.judgmentEnabled ?? true;
-    service.settings.judgmentEngine =
-      values.judgmentEngine ?? service.settings.judgmentEngine ?? "jev";
+    service.settings.judgmentEngine = selectedEngine;
     await atomicJson(join(root, "settings.json"), service.settings);
     return { saved: true };
   }
@@ -401,7 +423,7 @@ if (!app.requestSingleInstanceLock()) {
         );
         evidence.push(
           ...(await window!.webContents.executeJavaScript(
-            `(()=>{document.querySelector('[data-view="settings"]').click();const rect=n=>n.getBoundingClientRect();const connection=document.querySelector('.connection-row');const status=rect(connection.querySelector('.status-line')),check=rect(connection.querySelector('.button'));const actions=document.querySelector('.settings-actions'),save=rect(actions.querySelector('.button'));return [{name:'settings-connection-aligned',pass:Math.abs((status.top+status.height/2)-(check.top+check.height/2))<2}, {name:'settings-save-right-aligned',pass:Math.abs(save.right-rect(actions).right)<2}, {name:'settings-engine-spacing',pass:document.querySelector('#judgment-engine').closest('.settings-row')!==document.querySelector('#auto-judgment').closest('.settings-row')}, {name:'settings-advanced-collapsed',pass:!document.querySelector('.browser-advanced').open}];})()`,
+            `(()=>{document.querySelector('[data-view="settings"]').click();const rect=n=>n.getBoundingClientRect();const connection=document.querySelector('.connection-row');const status=rect(connection.querySelector('.status-line')),check=rect(connection.querySelector('.button'));const actions=document.querySelector('.settings-actions'),save=rect(actions.querySelector('.button'));return [{name:'settings-connection-aligned',pass:Math.abs((status.top+status.height/2)-(check.top+check.height/2))<2}, {name:'settings-save-right-aligned',pass:Math.abs(save.right-rect(actions).right)<2}, {name:'settings-engine-spacing',pass:document.querySelector('#judgment-engine').closest('.settings-row')!==document.querySelector('#auto-judgment').closest('.settings-row')}, {name:'settings-openai-option',pass:[...document.querySelector('#judgment-engine').options].some(o=>o.value==='openai-decisions')}];})()`,
           )),
         );
         evidence.push(

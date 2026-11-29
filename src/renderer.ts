@@ -260,6 +260,7 @@ const judgmentRule = el("textarea", {
 });
 judgmentRule.value = defaultJudgmentRule;
 let judgmentEnabled = true;
+let judgmentEngine = "jev";
 const judgmentField = el(
   "div",
   { class: "field" },
@@ -341,7 +342,7 @@ form.addEventListener("submit", async (e) => {
       keyword: keyword.input.value,
       region: site.value,
       judgmentRule: judgmentEnabled ? judgmentRule.value : undefined,
-      judgment: { enabled: judgmentEnabled, engine: "jev" },
+      judgment: { enabled: judgmentEnabled, engine: judgmentEngine },
       platforms: (Object.keys(names) as Platform[]).filter(
         (p) => platformFields[p].check.checked,
       ),
@@ -895,8 +896,8 @@ function describe(event: RunEvent) {
   if (event.type === "platform_finished")
     return `${names[event.platform!]} ${event.count} 条 · ${reasons[String(event.stopReason)] || event.stopReason || "完成"}`;
   if (event.type === "batch_completed")
-    return `Jev 第 ${event.batch} 批完成 · ${event.count} 条 · ${(Number(event.durationMs) / 1000).toFixed(2)} 秒`;
-  if (event.type === "batch_started") return `Jev 第 ${event.batch} 批开始`;
+    return `第 ${event.batch} 批判断完成 · ${event.count} 条 · ${(Number(event.durationMs) / 1000).toFixed(2)} 秒`;
+  if (event.type === "batch_started") return `第 ${event.batch} 批开始判断`;
   return (
     event.message ||
     labels[event.type as Run["status"]] ||
@@ -943,6 +944,9 @@ function renderRun() {
       ? [el("span", {}, "未判断")]
       : [
           el("span", {}, `判断 ${run.judged} 条`),
+          ...(run.imageReviewPending
+            ? [el("span", {}, `图片待审 ${run.imageReviewPending} 条`)]
+            : []),
           el("span", {}, `≥80% ${run.recommended} 条`),
         ]),
     el("span", { id: "elapsed" }, elapsed(run)),
@@ -1059,8 +1063,9 @@ const reveal = button(
   "button",
   { "aria-label": "显示 API Key", "aria-pressed": "false" },
 );
+const keyLabel = el("label", { for: "api-key" }, "TypeSafe API Key");
 key.node.replaceChildren(
-  el("label", { for: "api-key" }, "TypeSafe API Key"),
+  keyLabel,
   el("div", { class: "key-field" }, key.input, reveal),
   key.error,
 );
@@ -1073,7 +1078,20 @@ const engine = el(
   "select",
   { id: "judgment-engine", "aria-label": "判断引擎" },
   el("option", { value: "jev" }, "Jev"),
+  el("option", { value: "openai-decisions" }, "OpenAI Decisions"),
 );
+let keyAvailability: Record<string, boolean> = {};
+function updateKeyField() {
+  keyLabel.textContent =
+    engine.value === "openai-decisions" ? "OpenAI API Key" : "TypeSafe API Key";
+  key.input.placeholder = keyAvailability[engine.value]
+    ? "已保存；留空保持原密钥"
+    : "粘贴 API Key";
+}
+engine.addEventListener("change", () => {
+  key.input.value = "";
+  updateKeyField();
+});
 autoJudgment.addEventListener("change", () => {
   engine.disabled = !autoJudgment.checked;
 });
@@ -1143,11 +1161,13 @@ settingsForm.addEventListener("submit", async (e) => {
     });
     key.input.value = "";
     judgmentEnabled = autoJudgment.checked;
+    judgmentEngine = engine.value;
     judgmentField.hidden = !judgmentEnabled;
     key.input.type = "password";
     reveal.textContent = "显示";
     reveal.setAttribute("aria-pressed", "false");
     status(settingsStatus, "设置已保存。");
+    await loadSettings();
     await checkEnvironment();
   } catch (error) {
     status(settingsStatus, (error as Error).message, true);
@@ -1176,19 +1196,19 @@ settingsView.append(
 async function loadSettings() {
   try {
     const settings = await call<{
-      keyAvailable: boolean;
+      keyAvailability: Record<string, boolean>;
       judgmentEnabled?: boolean;
       judgmentEngine?: string;
       mcp: unknown;
     }>("settings");
     judgmentEnabled = settings.judgmentEnabled ?? true;
     autoJudgment.checked = judgmentEnabled;
-    engine.value = settings.judgmentEngine ?? "jev";
+    judgmentEngine = settings.judgmentEngine ?? "jev";
+    engine.value = judgmentEngine;
     engine.disabled = !judgmentEnabled;
     judgmentField.hidden = !judgmentEnabled;
-    key.input.placeholder = settings.keyAvailable
-      ? "已保存；留空保持原密钥"
-      : "粘贴 API Key";
+    keyAvailability = settings.keyAvailability;
+    updateKeyField();
     mcpText.textContent = JSON.stringify(settings.mcp, null, 2);
   } catch (error) {
     report(error);
